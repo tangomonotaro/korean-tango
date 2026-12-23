@@ -141,6 +141,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline
 .prompt-word{font-size:2.6rem;font-weight:800;margin:16px 0 4px;letter-spacing:.01em;word-break:break-word}
 .prompt-meaning{font-size:1.7rem;font-weight:800;margin:16px 0 4px}
 .pos{color:var(--sub);font-size:.9rem}
+.pronunciation{color:var(--sub);font-size:.95rem;margin-top:2px;letter-spacing:.02em}
 .speak-btn{margin-top:14px;border:0;background:var(--primary);color:var(--primary-ink);border-radius:99px;min-height:48px;padding:0 22px;font-weight:800;font-size:1rem}
 .speak-btn.big{width:92px;height:92px;border-radius:50%;font-size:2.2rem;padding:0;margin-top:18px}
 .choices{display:grid;gap:12px;margin-top:18px}
@@ -557,6 +558,10 @@ nav button.on{color:var(--primary)}
         <div class="lab"><b>効果音</b><span>正解・コンボ・セット完了の音</span></div>
         <button class="toggle" id="toggle-sound">ON</button>
       </div>
+      <div class="set-row">
+        <div class="lab"><b>発音表示</b><span>実際の発音［ ］とカタカナ読みを表示</span></div>
+        <button class="toggle" id="toggle-pron">ON</button>
+      </div>
     </div>
     <div class="card">
       <h2>記録の管理</h2>
@@ -626,7 +631,7 @@ function defaultState(){
            xp:0, badges:{}, missionsDone:{}, missionOfDay:null,
            goalDoneDate:null, activity:{}, weakOvercomeCount:0,
            lastVisit:todayKey(),
-           settings:{ count:10, autoSpeak:true, soundEffects:true, setSizeMigrated:true, course:3 } };
+           settings:{ count:10, autoSpeak:true, soundEffects:true, showPronunciation:true, setSizeMigrated:true, course:3 } };
 }
 /* 古い記録（セット履歴なし・問題数20/30等）も壊さず読み込む。
    10問セット化の移行が済んでいない記録は、まず10問に戻す。
@@ -645,7 +650,8 @@ function normalizeState(s){
   if(settings.setSizeMigrated !== true) count = 10;
   var courseRaw = settings.course != null ? settings.course : s.course;
   s.settings = { count:count, autoSpeak:settings.autoSpeak !== false,
-                 soundEffects:settings.soundEffects !== false, setSizeMigrated:true,
+                 soundEffects:settings.soundEffects !== false,
+                 showPronunciation:settings.showPronunciation !== false, setSizeMigrated:true,
                  course:(+courseRaw === 4 ? 4 : 3) };
   delete s.course;
   /* モチベーション機能（XP・バッジ・ミッション）。古い記録には無いので補う。
@@ -783,6 +789,161 @@ function recordAnswer(word, ok){
 }
 
 /* ---------- speech ---------- */
+/* ===== 発音表示：表記から実際の発音［ ］とカタカナ読みを組み立てる =====
+   連音・鼻音化・流音化・口蓋音化・濃音化・激音化・終声の代表音化など
+   主な発音変化を規則で適用する（語彙的な例外は完全には拾えない）。 */
+var CHO_LIST = ["ㄱ","ㄲ","ㄴ","ㄷ","ㄸ","ㄹ","ㅁ","ㅂ","ㅃ","ㅅ","ㅆ","ㅇ","ㅈ","ㅉ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"];
+var JUNG_LIST = ["ㅏ","ㅐ","ㅑ","ㅒ","ㅓ","ㅔ","ㅕ","ㅖ","ㅗ","ㅘ","ㅙ","ㅚ","ㅛ","ㅜ","ㅝ","ㅞ","ㅟ","ㅠ","ㅡ","ㅢ","ㅣ"];
+var JONG_LIST = ["","ㄱ","ㄲ","ㄳ","ㄴ","ㄵ","ㄶ","ㄷ","ㄹ","ㄺ","ㄻ","ㄼ","ㄽ","ㄾ","ㄿ","ㅀ","ㅁ","ㅂ","ㅄ","ㅅ","ㅆ","ㅇ","ㅈ","ㅊ","ㅋ","ㅌ","ㅍ","ㅎ"];
+function jongToCho(j){ return CHO_LIST.indexOf(JONG_LIST[j]); }
+function jongRep(j){
+  if([1,2,3,9,24].indexOf(j) >= 0) return 1;        /* ㄱ系 */
+  if([4,5,6].indexOf(j) >= 0) return 4;              /* ㄴ系 */
+  if([7,19,20,22,23,25,27].indexOf(j) >= 0) return 7;/* ㄷ系 */
+  if([8,11,12,13,15].indexOf(j) >= 0) return 8;      /* ㄹ系 */
+  if([10,16].indexOf(j) >= 0) return 16;             /* ㅁ系 */
+  if([14,17,18,26].indexOf(j) >= 0) return 17;       /* ㅂ系 */
+  return j;                                          /* ㅇ・なし */
+}
+var DOUBLE_JONG = {3:[1,19],5:[4,22],6:[4,27],9:[8,1],10:[8,16],11:[8,17],
+  12:[8,19],13:[8,25],14:[8,26],15:[8,27],18:[17,19]};
+var DOUBLE_SIMP = {3:1,5:4,6:4,9:1,10:16,11:8,12:8,13:8,14:17,15:8,18:17};
+function tenseCho(c){ return {0:1,3:4,7:8,9:10,12:13}[c]; }
+function koreanPronunciation(word){
+  var syl = [];
+  for(var i = 0; i < word.length; i++){
+    var code = word.charCodeAt(i) - 0xAC00;
+    if(code >= 0 && code < 11172){
+      syl.push({ c:Math.floor(code / 588), v:Math.floor(code % 588 / 28), f:code % 28 });
+    }else{
+      syl.push({ ch:word[i] });
+    }
+  }
+  syl.forEach(function(s){
+    if(s.ch === undefined && s.v === 7 && s.c !== 11) s.v = 5; /* ㅖ→ㅔ（계산→게산） */
+    if(s.ch === undefined && s.v === 19 && s.c !== 11) s.v = 20; /* ㅢ→ㅣ（희망→히망） */
+  });
+  for(var k = 0; k < syl.length - 1; k++){
+    var a = syl[k], b = syl[k + 1];
+    if(a.ch !== undefined || b.ch !== undefined) continue;
+    var wasDouble = !!DOUBLE_JONG[a.f];
+    if(wasDouble){
+      if(b.c === 11){ /* 母音の前では後ろの子音が次の音節へ（읽어→일거） */
+        var parts = DOUBLE_JONG[a.f];
+        a.f = parts[0];
+        if(parts[1] === 27){ b.c = jongToCho(a.f); a.f = 0; } /* 많아→마나, 싫어→시러 */
+        else b.c = jongToCho(parts[1]);
+        if(tenseCho(b.c) !== undefined && [1,7,17].indexOf(jongRep(a.f)) >= 0)
+          b.c = tenseCho(b.c); /* 없어→업써 */
+      }else if(a.f === 9 && b.c === 0){
+        a.f = 8; b.c = 1; /* 읽고→일꼬 */
+      }else{
+        a.f = DOUBLE_SIMP[a.f];
+        if([1,7,17].indexOf(jongRep(a.f)) >= 0 && (b.c === 2 || b.c === 6))
+          a.f = {1:21,7:4,17:16}[jongRep(a.f)]; /* 읽는→잉는 */
+        else if(tenseCho(b.c) !== undefined) b.c = tenseCho(b.c); /* 앉다→안따 */
+      }
+    }
+    if(!wasDouble && a.f){
+      if(b.c === 11 && b.v === 20 && (a.f === 7 || a.f === 25)){
+        b.c = a.f === 7 ? 12 : 14; a.f = 0; /* 같이→가치, 굳이→구지 */
+      }else if(b.c === 18 && b.v === 20 && a.f === 7){
+        b.c = 14; a.f = 0; /* 닫히다→다치다 */
+      }else if(b.c === 11 && a.f === 27){
+        a.f = 0; /* 좋아→조아 */
+      }else if(b.c === 11 && a.f !== 21){
+        b.c = jongToCho(a.f); a.f = 0; /* 한국어→한구거, 옷이→오시 */
+      }else if(b.c === 18 && [1,7,17].indexOf(jongRep(a.f)) >= 0){
+        b.c = {1:15,7:16,17:17}[jongRep(a.f)]; a.f = 0; /* 축하→추카, 입학→이팍 */
+      }else if(a.f === 27 && [0,3,12].indexOf(b.c) >= 0){
+        b.c = {0:15,3:16,12:14}[b.c]; a.f = 0; /* 좋고→조코, 놓다→노타 */
+      }else if([1,7,17].indexOf(jongRep(a.f)) >= 0 && (b.c === 2 || b.c === 6)){
+        a.f = {1:21,7:4,17:16}[jongRep(a.f)]; /* 학년→항년, 먹는→멍는 */
+      }else if([1,7,17].indexOf(jongRep(a.f)) >= 0 && b.c === 5){
+        a.f = {1:21,7:4,17:16}[jongRep(a.f)]; b.c = 2; /* 십리→심니, 독립→동닙 */
+      }else if(a.f === 4 && b.c === 5){
+        a.f = 8; b.c = 5; /* 신라→실라 */
+      }else if(a.f === 8 && b.c === 2){
+        b.c = 5; /* 설날→설랄 */
+      }else if([1,7,17].indexOf(jongRep(a.f)) >= 0 && tenseCho(b.c) !== undefined){
+        b.c = tenseCho(b.c); /* 학교→학꾜, 있다→잇따 */
+      }
+    }
+    if(a.f) a.f = jongRep(a.f); /* 終声は代表音に（밭→받, 밖→박） */
+  }
+  var last = syl[syl.length - 1];
+  if(last && last.ch === undefined && last.f) last.f = jongRep(last.f);
+  var hangul = syl.map(function(s){
+    return s.ch !== undefined ? s.ch
+      : String.fromCharCode(0xAC00 + (s.c * 21 + s.v) * 28 + s.f);
+  }).join("");
+  /* カタカナ読み（日本人がすぐ読める形。어/오・으/우の区別は消える） */
+  var KANA_ROW = [
+    ["カ","キ","ク","ケ","コ","キャ","キョ","キュ"], /* ㄱ */
+    ["カ","キ","ク","ケ","コ","キャ","キョ","キュ"], /* ㄲ */
+    ["ナ","ニ","ヌ","ネ","ノ","ニャ","ニョ","ニュ"], /* ㄴ */
+    ["タ","ティ","トゥ","テ","ト","テャ","テョ","テュ"], /* ㄷ */
+    ["タ","ティ","トゥ","テ","ト","テャ","テョ","テュ"], /* ㄸ */
+    ["ラ","リ","ル","レ","ロ","リャ","リョ","リュ"], /* ㄹ */
+    ["マ","ミ","ム","メ","モ","ミャ","ミョ","ミュ"], /* ㅁ */
+    ["パ","ピ","プ","ペ","ポ","ピャ","ピョ","ピュ"], /* ㅂ */
+    ["パ","ピ","プ","ペ","ポ","ピャ","ピョ","ピュ"], /* ㅃ */
+    ["サ","シ","ス","セ","ソ","シャ","ショ","シュ"], /* ㅅ */
+    ["サ","シ","ス","セ","ソ","シャ","ショ","シュ"], /* ㅆ */
+    ["ア","イ","ウ","エ","オ","ヤ","ヨ","ユ"],       /* ㅇ */
+    ["チャ","チ","チュ","チェ","チョ","チャ","チョ","チュ"], /* ㅈ */
+    ["チャ","チ","チュ","チェ","チョ","チャ","チョ","チュ"], /* ㅉ */
+    ["チャ","チ","チュ","チェ","チョ","チャ","チョ","チュ"], /* ㅊ */
+    ["カ","キ","ク","ケ","コ","キャ","キョ","キュ"], /* ㅋ */
+    ["タ","ティ","トゥ","テ","ト","テャ","テョ","テュ"], /* ㅌ */
+    ["パ","ピ","プ","ペ","ポ","ピャ","ピョ","ピュ"], /* ㅍ */
+    ["ハ","ヒ","フ","ヘ","ホ","ヒャ","ヒョ","ヒュ"]  /* ㅎ */
+  ];
+  var KANA_ROW_VOICED = {
+    0:["ガ","ギ","グ","ゲ","ゴ","ギャ","ギョ","ギュ"],
+    3:["ダ","ディ","ドゥ","デ","ド","デャ","デョ","デュ"],
+    7:["バ","ビ","ブ","ベ","ボ","ビャ","ビョ","ビュ"],
+    12:["ジャ","ジ","ジュ","ジェ","ジョ","ジャ","ジョ","ジュ"]
+  };
+  var KANA_SLOT = {0:0,1:3,2:5,4:4,5:3,6:6,8:4,12:6,13:2,17:7,18:2,20:1};
+  var KANA_FINAL = {1:"ク",4:"ン",7:"ッ",8:"ル",16:"ム",17:"プ",21:"ン"};
+  var kana = "", prevSokuon = false;
+  syl.forEach(function(s, idx){
+    if(s.ch !== undefined){ kana += s.ch === " " ? " " : ""; prevSokuon = false; return; }
+    var prev = syl[idx - 1];
+    var voiced = prev && prev.ch === undefined &&
+      (prev.f === 0 || [4,8,16,21].indexOf(prev.f) >= 0);
+    var row = voiced && KANA_ROW_VOICED[s.c] ? KANA_ROW_VOICED[s.c] : KANA_ROW[s.c];
+    var body;
+    if(s.v === 3 || s.v === 7) body = row[1] + "ェ";            /* ㅒ・ㅖ */
+    else if(s.v === 9) body = s.c === 11 ? "ワ" : row[2] + "ァ"; /* ㅘ */
+    else if(s.v === 10 || s.v === 15) body = s.c === 11 ? "ウェ" : row[2] + "ェ"; /* ㅙ・ㅞ */
+    else if(s.v === 11) body = s.c === 11 ? "ウェ" : row[4] + "ェ"; /* ㅚ */
+    else if(s.v === 14) body = s.c === 11 ? "ウォ" : row[2] + "ォ"; /* ㅝ */
+    else if(s.v === 16 || s.v === 19) body = s.c === 11 ? "ウィ" : row[2] + "ィ"; /* ㅟ・ㅢ */
+    else body = row[KANA_SLOT[s.v]];
+    if([1,4,8,10,13].indexOf(s.c) >= 0 && !prevSokuon) body = "ッ" + body; /* 濃音 */
+    var next = syl[idx + 1];
+    var fin = KANA_FINAL[s.f] || "";
+    /* 終声の閉鎖音＋濃音は「ッ」でつなぐ（학교→ハッキョ, 읽다→イッタ） */
+    if(fin && [1,7,17].indexOf(s.f) >= 0 && next && next.ch === undefined &&
+       [1,4,8,10,13].indexOf(next.c) >= 0) fin = "ッ";
+    kana += body + fin;
+    prevSokuon = fin === "ッ";
+  });
+  return { hangul:hangul, kana:kana };
+}
+function pronunciationHTML(word){
+  if(!state.settings.showPronunciation) return "";
+  var pr = koreanPronunciation(word);
+  return '<div class="pronunciation">発音 ［' + esc(pr.hangul) + '］ ' + esc(pr.kana) + '</div>';
+}
+function pronunciationText(word){
+  if(!state.settings.showPronunciation) return "";
+  var pr = koreanPronunciation(word);
+  return "発音 ［" + pr.hangul + "］ " + pr.kana;
+}
+
 function speak(text){
   try{
     if(!("speechSynthesis" in window)) return;
@@ -1202,14 +1363,25 @@ function renderHome(){
   $("hs-streak").textContent = streakDays() + "日";
   $("hs-acc").textContent = tot.total ? Math.round(tot.correct / tot.total * 100) + "%" : "—";
   var n = state.settings.count;
-  $("hero-note").textContent = due > 0
-    ? "復習期限の単語 " + due + "語を優先して、" + n + "問1セットで出題します"
+  var unseenCount = words.filter(function(w){ return masteryOf(w.w) === "unseen"; }).length;
+  $("hero-note").textContent = due > 0 && unseenCount > 0
+    ? "新しい単語を中心に、復習期限の単語も少し混ぜて" + n + "問1セットで出題します"
+    : due > 0
+    ? "未学習の単語は完了しています。復習期限の単語を中心に" + n + "問1セットで出題します"
     : grade === 3
       ? "復習期限の単語はありません。3級追加の新しい単語を優先して" + n + "問1セットで出題します"
       : "復習期限の単語はありません。新しい単語を" + n + "問1セットで出題します";
 
   var counts = { unseen:0, learning:0, weak:0, mastered:0 };
-  words.forEach(function(w){ counts[masteryOf(w.w)]++; });
+  var masteryPoints = 0, almostMastered = 0;
+  words.forEach(function(w){
+    counts[masteryOf(w.w)]++;
+    var r = rec(w.w);
+    if(r && r.seen){
+      masteryPoints += r.level || 0;
+      if(r.level === 3) almostMastered++;
+    }
+  });
   $("mastery-bar").innerHTML =
     '<i class="b-mastered" style="width:' + counts.mastered/words.length*100 + '%"></i>' +
     '<i class="b-learning" style="width:' + counts.learning/words.length*100 + '%"></i>' +
@@ -1219,7 +1391,9 @@ function renderHome(){
     '<span><i class="dot" style="background:var(--good)"></i>定着 <b>' + counts.mastered + '</b></span>' +
     '<span><i class="dot" style="background:var(--primary)"></i>学習中 <b>' + counts.learning + '</b></span>' +
     '<span><i class="dot" style="background:var(--accent)"></i>苦手 <b>' + counts.weak + '</b></span>' +
-    '<span><i class="dot" style="background:var(--line)"></i>未学習 <b>' + counts.unseen + '</b></span>';
+    '<span><i class="dot" style="background:var(--line)"></i>未学習 <b>' + counts.unseen + '</b></span>' +
+    '<div style="flex-basis:100%">習熟ポイント 合計 <b>' + masteryPoints +
+    '</b>（正解で+1・不正解で-1）・ 定着まであと1回 <b>' + almostMastered + '</b>語</div>';
 
   renderNicknameCard();
   renderResumeBox();
@@ -1456,7 +1630,7 @@ function buildQueue(mode, grade){
     return ra.level - rb.level;
   });
   var fresh = pool.filter(function(w){ var r = rec(w.w); return !r || !r.seen; });
-  /* 3級コースでは、復習期限の次に3級追加960語の未学習を優先する。
+  /* 3級コースでは、3級追加960語の未学習を優先する。
      基礎範囲の未学習はその後。復習・苦手は基礎範囲も含めて出題する。 */
   if(g === 3){
     fresh = fresh.filter(function(w){ return w.g === 3; })
@@ -1465,7 +1639,35 @@ function buildQueue(mode, grade){
   var rest = pool.filter(function(w){
     var r = rec(w.w); return r && r.seen && r.due > t;
   }).sort(function(a,b){ return rec(a.w).due < rec(b.w).due ? -1 : 1; });
-  return due.concat(fresh, rest).slice(0, n);
+  /* 新しい単語中心（約7割）＋復習期限（約3割）。英語版と同じ配分。
+     復習期限が多くても未学習が埋もれず、未学習ばかりで正答率が
+     落ちすぎないバランスにする。足りない分は他方で補う。 */
+  var reviewQuota = Math.round(n * 0.3);
+  var pickedFresh = fresh.slice(0, n - reviewQuota);
+  var pickedDue = due.slice(0, reviewQuota);
+  var selected = pickedFresh.concat(pickedDue);
+  if(selected.length < n){
+    selected = selected.concat(
+      fresh.slice(pickedFresh.length),
+      due.slice(pickedDue.length),
+      rest
+    ).slice(0, n);
+  }
+  /* 復習を新しい単語の間に散らす（例: 新・新・復習・新・新・復習…） */
+  var freshPart = selected.filter(function(w){ return pickedFresh.indexOf(w) !== -1; });
+  var duePart = selected.filter(function(w){ return pickedDue.indexOf(w) !== -1; });
+  var extraPart = selected.filter(function(w){
+    return freshPart.indexOf(w) === -1 && duePart.indexOf(w) === -1;
+  });
+  var queue = [], fi = 0, di = 0, totalPicked = freshPart.length + duePart.length;
+  for(var i = 0; i < totalPicked; i++){
+    var takeDue = di < duePart.length &&
+      (fi >= freshPart.length ||
+       Math.floor((i + 1.5) * duePart.length / totalPicked) >
+       Math.floor((i + 0.5) * duePart.length / totalPicked));
+    queue.push(takeDue ? duePart[di++] : freshPart[fi++]);
+  }
+  return queue.concat(extraPart).slice(0, n);
 }
 function startSession(mode){
   ensureAudio(); /* 開始タップをきっかけにAudioContextを作成・再開（iOS対策） */
@@ -1718,6 +1920,7 @@ function showQuestion(restore){
   if(mode === "enja"){
     card.innerHTML = label +
       '<div class="prompt-word">' + esc(w.w) + '</div>' +
+      pronunciationHTML(w.w) +
       '<div class="pos">' + esc(w.p) + '</div>' +
       '<button class="speak-btn" id="speak-q">🔊 発音を聞く</button>';
     renderChoices(choicesFor(w, "m"), "m");
@@ -1737,6 +1940,7 @@ function showQuestion(restore){
     card.innerHTML = label +
       '<div class="card-face" id="card-face">' +
         '<div class="prompt-word">' + esc(w.w) + '</div>' +
+        pronunciationHTML(w.w) +
         '<div class="pos">' + esc(w.p) + '</div>' +
         '<button class="speak-btn" id="speak-q">🔊 発音を聞く</button>' +
         '<div class="flip-hint">意味を思い浮かべてから、カードをタップ</div>' +
@@ -1893,6 +2097,7 @@ function renderFeedback(fbData){
     (chips ? '<div class="chip-row">' + chips + "</div>" : "") +
     '<div class="verdict">' + (fbData.ok ? "○ 正解　" : "正解は　") +
       esc(w.w) + (w.h ? "（" + esc(w.h) + "）" : "") + " ＝ " + esc(w.m) + "（" + esc(w.p) + "）</div>" +
+    pronunciationHTML(w.w) +
     '<div class="ex"><div class="ex-text"><span class="ex-en">' + esc(w.e) + '</span><br>' +
     '<span class="ex-ja">' + esc(w.j) + '</span></div>' +
     '<button type="button" class="mini-speak example-speak" id="speak-example" ' +
@@ -1906,6 +2111,7 @@ function finishAnswer(ok, btn){
   if(s.locked) return; /* 二重タップで記録・XPが二重加算されないように */
   s.locked = true;
   var wasWeak = masteryOf(w.w) === "weak";
+  var levelBefore = rec(w.w) ? (rec(w.w).level || 0) : 0;
   var xpBefore = s.xpEarned, levelUpsBefore = s.levelUps.length;
   recordAnswer(w.w, ok);
 
@@ -1953,6 +2159,18 @@ function finishAnswer(ok, btn){
     nextInfo = "セットの最後に、復習問題でもう一度出てくるよ（復習期限は今日）";
   }else{
     nextInfo = "今日の復習に入れておいたよ。あとで苦手復習でも確認できるよ";
+  }
+  /* 習熟レベルの変化を見えるようにする（区分が変わらなくても前進が分かる） */
+  if(ok && r.level >= 4 && levelBefore < 4){
+    nextInfo += " ・ 習熟度 Lv" + levelBefore + " → Lv" + r.level + "、定着！";
+  }else if(ok && r.level >= 4){
+    nextInfo += " ・ 習熟度 Lv" + r.level + "（定着）";
+  }else if(ok){
+    nextInfo += " ・ 習熟度 Lv" + levelBefore + " → Lv" + r.level +
+      "（定着まであと" + (4 - r.level) + "回）";
+  }else{
+    nextInfo += " ・ 習熟度 Lv" + r.level + "（次に正解するとLv" +
+      Math.min(5, r.level + 1) + "）";
   }
   /* 今日の活動を記録（ミッション判定用） */
   var act = todayActivity();
@@ -2081,13 +2299,14 @@ function showResult(){
   }
 
   /* このセットでの成長 */
-  var levelUp = 0, escapedWeak = 0, newMastered = 0;
+  var levelUp = 0, escapedWeak = 0, newMastered = 0, newWords = 0;
   Object.keys(s.before).forEach(function(word){
     var b = s.before[word], r = rec(word);
     var afterLevel = r ? (r.level || 0) : 0, afterMastery = masteryOf(word);
     if(afterLevel > b.level) levelUp++;
     if(b.mastery === "weak" && afterMastery !== "weak") escapedWeak++;
     if(b.mastery !== "mastered" && afterMastery === "mastered") newMastered++;
+    if(b.mastery === "unseen" && r && r.seen) newWords++;
   });
   var t = todayKey();
   var todayCount = state.daily[t] ? state.daily[t].total : 0;
@@ -2116,6 +2335,7 @@ function showResult(){
   }else{
     compare = "前回より少し下がったけれど、復習した分だけ次につながるよ。続けたことが大事だね。";
   }
+  if(newWords > 0) compare += " 新しい単語に " + newWords + "語出会えたよ。";
   if(escapedWeak > 0) compare += " 苦手を抜けた単語が " + escapedWeak + "語あるよ。";
   if(newMastered > 0) compare += " 新しく定着した単語が " + newMastered + "語あるよ。";
   $("result-compare").textContent = compare;
@@ -2277,9 +2497,11 @@ function renderList(){
       '<span class="w">' + esc(w.w) + (w.h ? '（' + esc(w.h) + '）' : '') + '</span><span class="p">' + esc(w.p) + '</span>' +
       (w.g === 3 ? '<span class="grade-badge">3級</span>' : '') +
       '<span class="m">' + esc(w.m) + '</span>' +
-      '<span class="badge ' + m + '">' + MASTERY_LABEL[m] + "</span>" +
+      '<span class="badge ' + m + '">' + MASTERY_LABEL[m] +
+      (r && r.seen ? " Lv" + (r.level || 0) : "") + "</span>" +
       '<button class="mini-speak" data-speak="' + esc(w.w) + '" aria-label="発音">🔊</button></div>' +
-      '<div class="detail"><span class="ex-en">' + esc(w.e) + "</span><br>" + esc(w.j) +
+      '<div class="detail">' + (pronunciationText(w.w) ? esc(pronunciationText(w.w)) + "<br>" : "") +
+      '<span class="ex-en">' + esc(w.e) + "</span><br>" + esc(w.j) +
       (due ? '<br>' + due + " に復習" : "") + "</div></div>";
   }).join("") : '<div class="empty">該当する単語がありません</div>';
   document.querySelectorAll(".wrow").forEach(function(row){
@@ -2306,12 +2528,15 @@ function renderStats(){
   var grade = currentGrade();
   var words = courseWords(grade);
   var learned = words.filter(function(w){ var r = rec(w.w); return r && r.seen; }).length;
+  var correctWords = words.filter(function(w){ var r = rec(w.w); return r && r.correct > 0; }).length;
   var items = [
     [dueWords(grade).length + "語", "今日の復習（" + gradeLabel(grade) + "）"],
     [todayCount + "問", "今日の学習"],
     [streakDays() + "日", "連続学習"],
     [tot.total ? Math.round(tot.correct / tot.total * 100) + "%" : "—", "通算正答率"],
     [tot.total + "問", "通算の回答数"],
+    [tot.correct + "問", "通算正解数（延べ）"],
+    [correctWords + "語", "正解した単語（種類・" + gradeLabel(grade) + "）"],
     [learned + " / " + words.length.toLocaleString("ja-JP") + "語", "学習した単語（" + gradeLabel(grade) + "）"],
     [state.setHistory.length + "セット", "完了したセット"],
     [state.setHistory.length
@@ -2334,6 +2559,9 @@ function renderStats(){
   var ts = $("toggle-sound");
   ts.textContent = state.settings.soundEffects ? "ON" : "OFF";
   ts.classList.toggle("on", state.settings.soundEffects);
+  var tp = $("toggle-pron");
+  tp.textContent = state.settings.showPronunciation ? "ON" : "OFF";
+  tp.classList.toggle("on", state.settings.showPronunciation);
   $("settings-nickname-current").textContent = state.nickname
     ? "現在：「" + state.nickname + "」" : "現在：未設定";
   var nickInput = $("settings-nickname-input");
@@ -2373,6 +2601,10 @@ document.querySelectorAll("#seg-course button").forEach(function(b){
 });
 $("toggle-speak").addEventListener("click", function(){
   state.settings.autoSpeak = !state.settings.autoSpeak; saveState(); renderStats();
+});
+$("toggle-pron").addEventListener("click", function(){
+  state.settings.showPronunciation = !state.settings.showPronunciation;
+  saveState(); renderStats();
 });
 $("toggle-sound").addEventListener("click", function(){
   state.settings.soundEffects = !state.settings.soundEffects;
