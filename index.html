@@ -1909,7 +1909,6 @@ function showQuestion(restore){
     card.innerHTML = label +
       '<div class="prompt-word">' + esc(w.w) + '</div>' +
       pronunciationHTML(w.w) +
-    synonymHTML(w.w, fbData.ok) +
       '<div class="pos">' + esc(w.p) + '</div>' +
       '<button class="speak-btn" id="speak-q">🔊 発音を聞く</button>';
     renderChoices(choicesFor(w, "m"), "m");
@@ -2087,6 +2086,7 @@ function renderFeedback(fbData){
     '<div class="verdict">' + (fbData.ok ? "○ 正解　" : "正解は　") +
       esc(w.w) + (w.h ? "（" + esc(w.h) + "）" : "") + " ＝ " + esc(w.m) + "（" + esc(w.p) + "）</div>" +
     pronunciationHTML(w.w) +
+    synonymHTML(w.w, fbData.ok) +
     '<div class="ex"><div class="ex-text"><span class="ex-en">' + esc(w.e) + '</span><br>' +
     '<span class="ex-ja">' + esc(w.j) + '</span></div>' +
     '<button type="button" class="mini-speak example-speak" id="speak-example" ' +
